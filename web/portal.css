@@ -1,0 +1,71 @@
+:root {
+  color-scheme: dark;
+  font: 100%/1.5 system-ui, sans-serif;
+  background: #111820;
+  color: #eef3f7;
+  --panel: #1b2631;
+  --border: #354452;
+  --muted: #afbfcc;
+  --accent: #adf4da;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1 { margin: 0 0 1.5rem; font-size: clamp(1.65rem, 4vw, 2.4rem); }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible, input:focus-visible {
+  outline: 2px solid #93f3d2;
+  outline-offset: 4px;
+}
+
+.brand { font-weight: 750; }
+.login { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
+.panel {
+  width: min(100%, 25rem);
+  padding: clamp(1.25rem, 6vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--panel);
+}
+.panel .brand { color: var(--accent); margin-bottom: 1rem; }
+.login-form { display: grid; gap: 1.15rem; }
+input, button { font: inherit; color: inherit; border: 1px solid var(--border); border-radius: .5rem; }
+input { display: block; width: 100%; margin-top: .35rem; padding: .65rem .75rem; background: #111820; }
+button { padding: .4rem .75rem; background: var(--panel); cursor: pointer; }
+button:hover { border-color: var(--accent); }
+.primary { padding-block: .65rem; font-weight: 700; color: #132822; background: var(--accent); }
+.error { color: #ffb9bb; }
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1.2rem;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 3.5rem;
+  padding: .5rem clamp(.8rem, 3vw, 2rem);
+  border-bottom: 1px solid var(--border);
+}
+.bar h1 { margin: 0; font-size: 1rem; }
+.account, .controls { display: flex; align-items: center; gap: .7rem; }
+#status { color: var(--muted); font-size: .875rem; }
+.dashboard { width: min(100%, 52rem); margin-inline: auto; padding: 3rem 1rem; }
+.profiles { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; }
+.profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--border);
+  border-radius: .7rem;
+  background: var(--panel);
+  color: inherit;
+  text-decoration: none;
+  font-weight: 650;
+}
+.profile:hover { border-color: var(--accent); }
+.profile span { color: var(--accent); font-size: .9rem; }
+.workspace { height: 100dvh; display: flex; flex-direction: column; }
+#screen { flex: 1; min-height: 0; background: #070c11; overflow: hidden; }

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход · Tailbrowse</title>
+  <link rel="stylesheet" href="/assets/portal.css">
+</head>
+<body class="login">
+  <main class="panel">
+    <div class="brand">Tailbrowse</div>
+    <h1>Вход</h1>
+    {{if .}}<p class="error" role="alert">Проверь логин и пароль.</p>{{end}}
+    <form action="/login" method="post" class="login-form">
+      <label>Логин <input name="login" autocomplete="username" autocapitalize="none" required></label>
+      <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Войти</button>
+    </form>
+  </main>
+</body>
+</html>

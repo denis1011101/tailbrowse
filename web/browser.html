@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · Tailbrowse</title>
+  <link rel="stylesheet" href="/assets/portal.css">
+  <script type="module" src="/assets/browser.js"></script>
+</head>
+<body class="workspace">
+  <header class="bar">
+    <a href="/">Профили</a>
+    <h1>{{.Title}}</h1>
+    <div class="controls">
+      <span id="status" role="status">Подключение…</span>
+      <button id="reconnect" type="button" hidden>Подключиться снова</button>
+      <button id="fullscreen" type="button" hidden>На весь экран</button>
+    </div>
+  </header>
+  <main id="screen" data-socket="/profiles/{{.ID}}/ws" aria-label="Удалённый браузер"></main>
+</body>
+</html>
