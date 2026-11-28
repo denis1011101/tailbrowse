@@ -679,6 +679,17 @@
 		},
 		{
 			"names": [
+				"clone3"
+			],
+			"action": "SCMP_ACT_ERRNO",
+			"args": [],
+			"comment": "Return ENOSYS so glibc falls back to clone.",
+			"errnoRet": 38,
+			"includes": {},
+			"excludes": {}
+		},
+		{
+			"names": [
 				"reboot"
 			],
 			"action": "SCMP_ACT_ALLOW",
