@@ -1,0 +1,64 @@
+x-browser: &browser
+  image: tailbrowse-browser:local
+  build:
+    context: .
+    target: browser
+  init: true
+  restart: unless-stopped
+  shm_size: 512m
+  security_opt:
+    - no-new-privileges:true
+    - seccomp:./deploy/chromium-seccomp.json
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+
+services:
+  portal:
+    image: tailbrowse-portal:local
+    build:
+      context: .
+      target: portal
+    restart: unless-stopped
+    environment:
+      TAILBROWSE_ORIGIN: ${TAILBROWSE_ORIGIN:?Set TAILBROWSE_ORIGIN in .env}
+    ports:
+      - "127.0.0.1:${TAILBROWSE_PORT:-8080}:8080"
+    networks: [portal]
+    volumes:
+      - accounts:/app-data
+      - ./profiles.json:/etc/tailbrowse/profiles.json:ro
+      - personal-socket:/profiles/personal:ro
+      - work-socket:/profiles/work:ro
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+
+  personal:
+    <<: *browser
+    hostname: tailbrowse-personal
+    networks: [personal]
+    volumes:
+      - personal-data:/browser
+      - personal-socket:/socket
+
+  work:
+    <<: *browser
+    hostname: tailbrowse-work
+    networks: [work]
+    volumes:
+      - work-data:/browser
+      - work-socket:/socket
+
+networks:
+  portal:
+  personal:
+  work:
+
+volumes:
+  accounts:
+  personal-data:
+  personal-socket:
+  work-data:
+  work-socket:
