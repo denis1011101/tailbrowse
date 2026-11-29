@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+check=false
+unpin=false
+requested_tag=
+tag_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+while (($#)); do
+  case "$1" in
+    --check) check=true ;;
+    --unpin) unpin=true ;;
+    --tag)
+      requested_tag=${2:-}
+      [[ "$requested_tag" =~ $tag_pattern ]] || die 'Usage: scripts/deploy --tag vX.Y.Z'
+      shift
+      ;;
+    --help)
+      printf '%s\n' 'Usage: scripts/deploy [--check] [--tag vX.Y.Z] | scripts/deploy --unpin'
+      exit 0
+      ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+  shift
+done
+if "$unpin" && { "$check" || [[ -n "$requested_tag" ]]; }; then
+  die 'Use --unpin on its own.'
+fi
+
+app_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd -- "$app_dir"
+repo=denis1011101/tailbrowse
+state_dir="$app_dir/.tailbrowse-deploy"
+state_file="$state_dir/current"
+pending_file="$state_dir/pending"
+mkdir -p -- "$state_dir/releases"
+exec 9>"$state_dir/lock"
+if ! flock -n 9; then
+  if "$check" || "$unpin" || [[ -n "$requested_tag" ]]; then
+    die 'A Tailbrowse deployment is already running. Wait for it to finish and retry.'
+  fi
+  printf '%s\n' 'A Tailbrowse deployment is already running.'
+  exit 0
+fi
+
+save_state() {
+  local file
+  file=$(mktemp "$state_dir/current.XXXXXX")
+  printf '%s %s %s\n' "$1" "$2" "$3" > "$file"
+  mv -f -- "$file" "$state_file"
+}
+
+current_tag= current_sha= mode=latest
+if [[ -f "$state_file" ]]; then
+  read -r current_tag current_sha mode < "$state_file"
+  [[ "$current_tag" =~ $tag_pattern && "$current_sha" =~ ^[a-f0-9]{40}$ && "$mode" =~ ^(latest|pinned)$ ]] ||
+    die "Invalid deployment state in $state_file."
+fi
+if "$unpin" && [[ "$mode" == pinned ]]; then
+  mode=latest
+  save_state "$current_tag" "$current_sha" "$mode"
+  printf '%s\n' 'Following the latest published release again.'
+fi
+if [[ "$mode" == pinned && -z "$requested_tag" && ! -e "$pending_file" ]] && ! "$check"; then
+  printf 'Pinned to %s (%s).\n' "$current_tag" "$current_sha"
+  exit 0
+fi
+
+github_api() {
+  local response
+  local -a headers=(--header 'Accept: application/vnd.github+json')
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    headers+=(--header @-)
+  fi
+  response=$(curl --silent --show-error --connect-timeout 5 --max-time 20 \
+    --write-out $'\n%{http_code}' "${headers[@]}" "https://api.github.com/repos/$repo/$1" \
+    <<< "Authorization: Bearer ${GITHUB_TOKEN:-}") || die 'Could not reach the GitHub API.'
+  github_status=${response##*$'\n'}
+  github_body=${response%$'\n'*}
+  if [[ "$github_status" == 429 || ( "$github_status" == 403 && "${github_body,,}" == *'rate limit'* ) ]]; then
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+      die "GitHub API rate limit reached with GITHUB_TOKEN (HTTP $github_status). Retry later."
+    fi
+    die "GitHub API rate limit reached (HTTP $github_status). Retry later or configure GITHUB_TOKEN for the timer."
+  fi
+  [[ "$github_status" == 200 ]]
+}
+
+target_tag=$requested_tag
+if [[ -z "$target_tag" && "$mode" == pinned ]]; then
+  target_tag=$current_tag
+fi
+release_endpoint=releases/latest
+if [[ -n "$target_tag" ]]; then
+  release_endpoint="releases/tags/$target_tag"
+fi
+if ! github_api "$release_endpoint"; then
+  if [[ "$github_status" == 404 && "$release_endpoint" == releases/latest ]]; then
+    if "$check"; then
+      die 'No published release yet.'
+    fi
+    printf '%s\n' 'No published release yet.'
+    exit 0
+  fi
+  die "GitHub API returned HTTP $github_status for $release_endpoint."
+fi
+release_tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$github_body") ||
+  die 'Expected a published stable GitHub Release.'
+[[ "$release_tag" =~ $tag_pattern && ( -z "$target_tag" || "$release_tag" == "$target_tag" ) ]] ||
+  die 'GitHub returned an unexpected release tag.'
+
+git fetch --quiet --no-tags --no-write-fetch-head "https://github.com/$repo.git" \
+  "+refs/tags/$release_tag:refs/tailbrowse-deploy/release"
+revision=$(git rev-parse 'refs/tailbrowse-deploy/release^{commit}')
+if [[ "$mode" == pinned && -z "$requested_tag" && "$revision" != "$current_sha" ]]; then
+  die "Pinned tag $current_tag moved. Select a release explicitly or use --unpin."
+fi
+if [[ "$revision" == "$current_sha" && -z "$requested_tag" && ! -e "$pending_file" ]] && ! "$check"; then
+  printf 'Already deployed %s (%s).\n' "$release_tag" "$revision"
+  exit 0
+fi
+
+if ! github_api "actions/workflows/release.yml/runs?head_sha=$revision&per_page=1"; then
+  die "Could not verify CI for $release_tag (HTTP $github_status)."
+fi
+if ! jq -e --arg sha "$revision" \
+  '.workflow_runs[0] | .head_sha == $sha and .status == "completed" and .conclusion == "success"' \
+  <<< "$github_body" >/dev/null; then
+  ci=$(jq -r --arg sha "$revision" '.workflow_runs[0] |
+    if . == null then "missing" elif .head_sha != $sha then "unexpected commit" else .conclusion // .status end' \
+    <<< "$github_body")
+  die "CI for $release_tag ($revision) must pass before deployment. Current result: $ci."
+fi
+
+[[ -f "$app_dir/.env" ]] || die 'Create .env from .env.example before deploying.'
+git diff --quiet HEAD -- compose.yaml profiles.json Dockerfile .dockerignore deploy ||
+  die 'Move local deployment settings to .env and compose.override.yaml before enabling automatic updates.'
+docker info --format '{{.ServerVersion}}' >/dev/null
+compose=(docker compose --env-file "$app_dir/.env")
+override=()
+if [[ -f "$app_dir/compose.override.yaml" ]]; then
+  override=(-f "$app_dir/compose.override.yaml")
+elif [[ -f "$app_dir/compose.override.yml" ]]; then
+  override=(-f "$app_dir/compose.override.yml")
+fi
+project=$("${compose[@]}" -f "$app_dir/compose.yaml" "${override[@]}" config --format json | jq -er .name)
+compose+=(--project-name "$project")
+
+compose_at() {
+  local directory=$1
+  shift
+  local -a images=()
+  if [[ -f "$directory/.deploy-images.json" ]]; then
+    images=(-f "$directory/.deploy-images.json")
+  fi
+  "${compose[@]}" -f "$directory/compose.yaml" "${override[@]}" "${images[@]}" "$@"
+}
+
+release_dir="$state_dir/releases/$revision"
+if [[ ! -d "$release_dir" ]]; then
+  staging_dir=$(mktemp -d "$state_dir/releases/.staging.XXXXXX")
+  trap 'rm -rf -- "$staging_dir"' EXIT
+  git archive "$revision" | tar --extract --no-same-owner --same-permissions --directory "$staging_dir"
+  mv -T -- "$staging_dir" "$release_dir"
+  trap - EXIT
+fi
+
+config=$(compose_at "$release_dir" config --format json)
+origin=$(jq -er '.services.portal.environment.TAILBROWSE_ORIGIN | select(startswith("https://"))' <<< "$config")
+port=$(jq -er '.services.portal.ports[] | select(.host_ip == "127.0.0.1" and .target == 8080) | .published' <<< "$config")
+[[ "$port" =~ ^[0-9]+$ ]] || die 'Expected one loopback port for the portal.'
+printf 'Verified %s (%s) and Compose configuration for project %s.\n' "$release_tag" "$revision" "$project"
+if "$check"; then
+  exit 0
+fi
+
+if [[ -n "$requested_tag" ]]; then
+  mode=pinned
+fi
+if [[ "$revision" == "$current_sha" && ! -e "$pending_file" ]]; then
+  save_state "$release_tag" "$revision" "$mode"
+  printf 'Version %s is already deployed (%s).\n' "$release_tag" "$mode"
+  exit 0
+fi
+
+# Prepare separate image tags so a failed build leaves running images intact.
+if [[ "$revision" != "$current_sha" ]]; then
+  image_config=$(mktemp "$release_dir/.deploy-images.XXXXXX")
+  jq --arg sha "$revision" '{services: (.services | with_entries(select(.value.build != null) |
+    .value = {image: ("tailbrowse-deploy-" + .key + ":" + $sha)}))}' <<< "$config" > "$image_config"
+  mv -f -- "$image_config" "$release_dir/.deploy-images.json"
+  compose_at "$release_dir" build
+fi
+
+wait_for_portal() {
+  local status attempt
+  for ((attempt = 0; attempt < 12; attempt++)); do
+    if status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 3 --noproxy '*' \
+      --header "Host: ${origin#https://}" "http://127.0.0.1:$port/login") && [[ "$status" == 200 ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+previous_dir=$app_dir
+if [[ -n "$current_sha" ]]; then
+  previous_dir="$state_dir/releases/$current_sha"
+fi
+previous_containers=$(compose_at "$previous_dir" ps --status running --quiet)
+: > "$pending_file"
+if ! compose_at "$release_dir" up --no-build --wait --wait-timeout 60 --remove-orphans || ! wait_for_portal; then
+  if [[ -n "$current_sha" || -n "$previous_containers" ]]; then
+    printf '%s\n' 'New deployment failed. Restoring the previous Compose configuration.' >&2
+    compose_at "$previous_dir" up --no-build --wait --wait-timeout 60 --remove-orphans ||
+      die 'Could not restore the previous Compose configuration.'
+    rm -f -- "$pending_file"
+  fi
+  die "Deployment of $release_tag failed."
+fi
+save_state "$release_tag" "$revision" "$mode"
+rm -f -- "$pending_file"
+printf 'Deployed %s (%s, %s).\n' "$release_tag" "$revision" "$mode"
