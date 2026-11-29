@@ -1,0 +1,160 @@
+name: Build and release
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (for example, v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Test
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+
+      - name: Build Linux amd64 binary
+        run: ./scripts/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tailbrowse-linux-amd64
+          path: |
+            dist/tailbrowse
+            dist/tailbrowse.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: tailbrowse-release
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tailbrowse-linux-amd64
+          path: dist
+
+      - name: Verify SHA-256
+        working-directory: dist
+        run: sha256sum -c tailbrowse.sha256
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          revision=$(git rev-parse HEAD)
+          if ! git merge-base --is-ancestor "$revision" origin/main; then
+            echo "Release tags must point to a commit on main." >&2
+            exit 1
+          fi
+
+          version_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          latest_version() {
+            git tag --list 'v*' --sort=-version:refname "$@" |
+              VERSION_PATTERN="$version_pattern" awk '$0 ~ ENVIRON["VERSION_PATTERN"] && !found { print; found = 1 }'
+          }
+
+          tag="$REQUESTED_TAG"
+          if [[ -z "$tag" ]]; then
+            tag=$(latest_version --points-at "$revision")
+            if [[ -z "$tag" ]]; then
+              latest=$(latest_version --merged "$revision")
+              if [[ -z "$latest" ]]; then
+                major=0 minor=1 patch=0
+              else
+                IFS=. read -r major minor patch <<< "${latest#v}"
+                patch=$((patch + 1))
+              fi
+              tag="v$major.$minor.$patch"
+              while git show-ref --verify --quiet "refs/tags/$tag"; do
+                patch=$((patch + 1))
+                tag="v$major.$minor.$patch"
+              done
+            fi
+          fi
+
+          if ! [[ "$tag" =~ $version_pattern ]]; then
+            echo "Release tag must match vX.Y.Z." >&2
+            exit 1
+          fi
+
+          if [[ -z "$REQUESTED_TAG" ]]; then
+            main_revision=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ "$revision" != "$main_revision" ]]; then
+              echo "main has advanced. The newer commit has its own release run."
+              exit 0
+            fi
+          fi
+
+          if tagged_revision=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+            if [[ "$tagged_revision" != "$revision" ]]; then
+              echo "The tag already points to a different commit." >&2
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "The release tag is missing from the checkout." >&2
+            exit 1
+          else
+            # Reserve the tag before uploading so retries reuse the same version.
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$tag" -f "sha=$revision" >/dev/null
+          fi
+
+          assets=(dist/tailbrowse dist/tailbrowse.sha256)
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              echo "Release $tag is already published."
+              exit 0
+            fi
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" --draft=false
+          else
+            previous=$(latest_version --merged "$revision" --no-contains "$revision")
+            notes="$RUNNER_TEMP/tailbrowse-release.md"
+            {
+              printf '## Changes\n\n'
+              if [[ -n "$previous" ]]; then
+                git log --no-merges --format='- %s' "$previous..$revision"
+                printf '\nFull diff: %s/%s/compare/%s...%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous" "$tag"
+              else
+                git log --no-merges --format='- %s' -n 30 "$revision"
+              fi
+            } > "$notes"
+            gh release create "$tag" "${assets[@]}" --verify-tag --title "$tag" --notes-file "$notes"
+          fi
+          printf '%s/%s/releases/tag/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" >> "$GITHUB_STEP_SUMMARY"
