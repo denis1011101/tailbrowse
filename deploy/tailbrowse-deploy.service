@@ -1,0 +1,11 @@
+[Unit]
+Description=Deploy the latest Tailbrowse release
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tailbrowse
+EnvironmentFile=-/opt/tailbrowse/.tailbrowse-deploy.env
+ExecStart=/opt/tailbrowse/scripts/deploy

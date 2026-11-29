@@ -109,6 +109,50 @@ Linux user namespaces. Хост должен разрешать пользова
 целостность командой `sha256sum -c tailbrowse.sha256` и выставляй право на
 запуск командой `chmod +x tailbrowse`.
 
+## Автоматическое обновление сервера
+
+`scripts/deploy` берёт последний опубликованный стабильный GitHub Release,
+скачивает его тег и проверяет последний прогон **Build and release** на точном
+SHA. Сначала скрипт собирает образы из исходников релиза, затем обновляет тот
+же Compose-проект и проверяет `/login`. Аккаунты и профили остаются в прежних
+volumes. При ошибке запуска скрипт пытается восстановить предыдущий набор
+контейнеров. История Git рабочего каталога остаётся на месте.
+
+Скрипту нужны Bash, Git, curl, jq, flock и Docker Compose с поддержкой
+`up --wait`. Настройки сервера хранятся в `.env` и, при необходимости, в
+`compose.override.yaml`. В серверном override используй абсолютные пути для
+локальных файлов, поскольку Compose берёт базовый конфиг из каталога релиза.
+
+В примере Tailbrowse установлен в `/opt/tailbrowse`, а сервис запускается от
+root. Для установки от другого пользователя укажи его в `User=` в
+`tailbrowse-deploy.service` и убедись, что ему доступен Docker.
+Если путь отличается, поправь три пути в сервисе. Для проверки перед запуском
+таймера выполни от того же пользователя `./scripts/deploy --check`. Команда
+проверит опубликованный тег, CI, Docker и конфигурацию без сборки образов и
+перезапуска контейнеров. Релиз `v0.1.0` был выпущен до появления CI в `release.yml`,
+поэтому для автообновления нужен следующий релиз с зелёным прогоном.
+
+```sh
+sudo install -m 644 deploy/tailbrowse-deploy.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now tailbrowse-deploy.timer
+journalctl -u tailbrowse-deploy.service
+```
+
+Таймер проверяет обновления каждые пять минут. Для публичного репозитория
+токен необязателен. При лимите GitHub API скрипт укажет причину в журнале.
+При необходимости добавь `GITHUB_TOKEN=...` в `.tailbrowse-deploy.env` с правами
+`0600`. Сервис читает его при каждом запуске. Для токена достаточно чтения
+Contents и Actions в репозитории Tailbrowse.
+
+### Откат
+
+Останови таймер и дождись завершения текущего запуска сервиса. Затем запусти
+от пользователя сервиса `./scripts/deploy --tag vX.Y.Z` с нужной опубликованной
+версией. После успешного запуска скрипт закрепит тег, и можно снова запустить
+таймер. `./scripts/deploy --unpin` вернёт отслеживание последнего опубликованного
+релиза. Сервер применит его после успешного CI.
+
 - [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)
 - [Tailscale MagicDNS](https://tailscale.com/docs/features/magicdns)
 - [Tailscale exit nodes](https://tailscale.com/docs/features/exit-nodes/use)
