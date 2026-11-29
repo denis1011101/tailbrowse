@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Профили · Tailbrowse</title>
+  <title>Удалённые браузеры · Tailbrowse</title>
   <link rel="stylesheet" href="/assets/portal.css">
 </head>
 <body>
@@ -15,10 +15,10 @@
     </form>
   </header>
   <main class="dashboard">
-    <h1>Твои профили</h1>
+    <h1>Удалённые браузеры</h1>
     {{if .Profiles}}
     <ul class="profiles">
-      {{range .Profiles}}<li><a class="profile" href="/profiles/{{.ID}}">{{.Title}} <span>Открыть</span></a></li>{{end}}
+      {{range .Profiles}}<li><a class="profile" href="/profiles/{{.ID}}">{{.Title}} <span>Открыть браузер</span></a></li>{{end}}
     </ul>
     {{else}}
     <p>Этому аккаунту ещё не назначены профили.</p>

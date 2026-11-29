@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && install -d -o 10001 -g 10001 /browser /socket
 COPY --from=build /out/tailbrowse /usr/local/bin/
 COPY --chmod=755 deploy/start-browser.sh /usr/local/bin/
+COPY deploy/chromium-network.json /etc/chromium/policies/managed/tailbrowse-network.json
 ENV HOME=/browser DISPLAY=:0
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/start-browser.sh"]
